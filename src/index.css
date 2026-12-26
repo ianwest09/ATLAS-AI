@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+/* ATLAS AI — mobile-first. Redmi Note 10 Pro: 1080x2400, ~411 CSS px wide.
+   Touch targets >= 44px, safe-area aware, no gratuitous animation. */
+@theme {
+  --color-atlas-bg: #0b1220;
+  --color-atlas-panel: #121c30;
+  --color-atlas-panel2: #1a2742;
+  --color-atlas-line: #26355a;
+  --color-atlas-text: #e8eefc;
+  --color-atlas-dim: #93a4c4;
+  --color-atlas-accent: #5b8cff;
+  --color-atlas-good: #3ecf8e;
+  --color-atlas-warn: #ffb454;
+  --color-atlas-bad: #ff6b6b;
+}
+
+html {
+  color-scheme: dark;
+}
+html.light {
+  color-scheme: light;
+}
+html.light body {
+  --color-atlas-bg: #f4f6fb;
+  --color-atlas-panel: #ffffff;
+  --color-atlas-panel2: #e8edf7;
+  --color-atlas-line: #c9d4ea;
+  --color-atlas-text: #12203c;
+  --color-atlas-dim: #57688c;
+}
+
+body {
+  margin: 0;
+  background: var(--color-atlas-bg);
+  color: var(--color-atlas-text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+#root { min-height: 100dvh; }
+
+input, select, textarea, button { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: 0.5; }
+
+/* Markdown output (from lib/markdown.ts — HTML already escaped there) */
+.md-code {
+  background: #0a0f1c; color: #b9d2ff; border: 1px solid var(--color-atlas-line);
+  border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-size: 13px; margin: 8px 0;
+}
+html.light .md-code { background: #eef2fb; color: #1a2c52; }
+.md-inline-code { background: var(--color-atlas-panel2); border-radius: 4px; padding: 1px 5px; font-size: 0.9em; }
+.md-heading { display: block; margin-top: 8px; }
+.md-list { margin: 4px 0 8px; padding-left: 20px; }
+.md-list li { margin: 2px 0; }
+.prose-atlas p { margin: 4px 0; }
+.prose-atlas a { color: var(--color-atlas-accent); text-decoration: underline; word-break: break-all; }
+
+/* Thin scrollbars for long chats on small screens */
+.scroll-thin::-webkit-scrollbar { width: 6px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: var(--color-atlas-line); border-radius: 3px; }
