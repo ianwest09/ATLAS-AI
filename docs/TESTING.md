@@ -8,8 +8,10 @@
   round-trip with re-unlock and locked-vault rejection.
 - `npm run build` — `tsc --noEmit` + Vite production build (+ PWA precache).
 
-**Last verified (26 Dec 2026, sandbox): 22/22 tests pass; build green;
-JS gzip ≈ 64 kB. CI on PR #1 also green.**
+**Last verified (26 Dec 2026, sandbox): 27/27 tests pass; build green
+(root + `/ATLAS-AI/` subpath). Live at https://ianwest09.github.io/ATLAS-AI/
+(fetched + rendered OK). New coverage: /models payload parsing, non-streaming
+tool-call response parsing, MCP→OpenAI function-name mapping/lookup/limits.**
 
 Live-endpoint probe (26 Dec): api.publicapis.org, api.groq.com and
 openrouter.ai are unreachable from the Arena sandbox (network allowlist) —

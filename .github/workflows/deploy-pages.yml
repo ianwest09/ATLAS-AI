@@ -1,7 +1,10 @@
 name: Deploy ATLAS to GitHub Pages
 on:
+  # Only main may publish: the github-pages environment allows just the main
+  # branch, so feature-branch pushes run CI only (no red deploy check).
+  # Merge to main (or dispatch from main) to publish.
   push:
-    branches: [main, arena/f1f8e71c-atlas-ai]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
