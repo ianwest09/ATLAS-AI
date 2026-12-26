@@ -745,6 +745,7 @@ function ModelsView(props: {
   const [baseUrl, setBaseUrl] = useState(PROVIDER_PRESETS[0].baseUrl);
   const [modelId, setModelId] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [formModels, setFormModels] = useState<string[]>([]);
   const [formMsg, setFormMsg] = useState('');
   const preset = PROVIDER_PRESETS.find((p) => p.id === presetId) ?? PROVIDER_PRESETS[0];
@@ -777,6 +778,20 @@ function ModelsView(props: {
               {' · '}
               {p.encryptedKey ? '🔒 key saved encrypted' : props.sessionKeys[p.id] ? '🔑 key held this session only' : '⚠ no key saved'}
             </p>
+            {p.kind !== 'local-engine' && (
+              <div className="mt-2">
+                <label className={labelCls}>API key {p.encryptedKey || props.sessionKeys[p.id] ? '(update)' : ''}</label>
+                <div className="flex gap-2">
+                  <input className={`${inputCls} min-w-0 flex-1`} type="password" autoComplete="off" placeholder="Enter / update API key…"
+                    value={keyDrafts[p.id] ?? ''}
+                    onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))} />
+                  <button className={ghostCls} disabled={!keyDrafts[p.id]}
+                    onClick={async () => { await props.onSave(p, keyDrafts[p.id]); setKeyDrafts((prev) => ({ ...prev, [p.id]: '' })); }}>
+                    Save key
+                  </button>
+                </div>
+              </div>
+            )}
             {props.modelLists[p.id]?.length ? (
               <div className="mt-2">
                 <label className={labelCls}>Model ({props.modelLists[p.id].length} listed — switching keeps your history)</label>
@@ -822,11 +837,11 @@ function ModelsView(props: {
           <p className="mt-1 text-xs text-atlas-dim">{preset.note}</p>
         </div>
         <div><label className={labelCls}>Name (optional)</label>
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder={preset.name} /></div>
+          <input className={inputCls} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} placeholder={preset.name} /></div>
         <div><label className={labelCls}>Base URL</label>
-          <input className={inputCls} required value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} inputMode="url" /></div>
+          <input className={inputCls} required autoComplete="off" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} inputMode="url" /></div>
         <div><label className={labelCls}>Model ID</label>
-          <input className={inputCls} list="atlas-model-ids" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={preset.modelHint} />
+          <input className={inputCls} list="atlas-model-ids" autoComplete="off" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={preset.modelHint} />
           <datalist id="atlas-model-ids">{formModels.map((m) => <option key={m} value={m} />)}</datalist>
           <button type="button" className={`${ghostCls} mt-2`}
             onClick={async () => {
