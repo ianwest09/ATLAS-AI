@@ -47,7 +47,10 @@ const ghostCls =
 const labelCls = 'block text-xs font-semibold uppercase tracking-wide text-atlas-dim mb-1';
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('chat');
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = new URLSearchParams(location.search).get('tab');
+    return (['chat', 'models', 'apis', 'tools', 'assistants', 'settings'] as Tab[]).includes(t as Tab) ? (t as Tab) : 'chat';
+  });
   const [online, setOnline] = useState(navigator.onLine);
   const [banner, setBanner] = useState<string | null>(null);
 
