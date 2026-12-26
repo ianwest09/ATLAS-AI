@@ -138,3 +138,50 @@ describe('vault', () => {
     vaultLock();
   });
 });
+
+import { describeLocalModel, parseGgufFilename, estimateRamGB } from './localModels';
+import { previewRequest, capText } from './apiRunner';
+import { parseToolCallText } from './mcp';
+
+describe('local GGUF registry (Phase 5)', () => {
+  it('parses params + quant from filenames', () => {
+    expect(parseGgufFilename('llama-3.2-3B-Instruct-Q4_K_M.gguf')).toEqual({ paramsB: 3, quant: 'q4_k_m' }); // 3.2 = version, 3B = params
+    expect(parseGgufFilename('phi-3.5b-q4_k_m.gguf').paramsB).toBe(3.5);
+    expect(parseGgufFilename('mistral-7b-q5_k_m.gguf').paramsB).toBe(7);
+    expect(parseGgufFilename('model.gguf')).toEqual({ paramsB: null, quant: null });
+  });
+  it('estimates RAM and warns when too big for 6GB', () => {
+    expect(estimateRamGB(2e9)).toBeCloseTo(2.8, 1);
+    const big = describeLocalModel('lm1', 'huge-70B-Q4_K_M.gguf', 40e9);
+    expect(big.fitsNote).toContain('Too large');
+    const small = describeLocalModel('lm2', 'tiny-1.5B-Q4_K_M.gguf', 1e9);
+    expect(small.fitsNote).toContain('Comfortable');
+  });
+});
+
+describe('API runner preview (Phase 7)', () => {
+  it('builds final URL with query and validates JSON body', () => {
+    const ok = previewRequest({ url: 'https://api.example.com/v1/search', method: 'GET', queryText: 'q=owls&count=3' }, false);
+    expect(ok.ok).toBe(true);
+    expect(ok.finalUrl).toContain('q=owls');
+    const badBody = previewRequest({ url: 'https://api.example.com/v1/x', method: 'POST', bodyText: 'not json' }, false);
+    expect(badBody.ok).toBe(false);
+  });
+  it('blocks metadata + private-by-default through the runner too', () => {
+    expect(previewRequest({ url: 'http://169.254.169.254/', method: 'GET' }, true).ok).toBe(false);
+    expect(previewRequest({ url: 'http://192.168.1.9:8080/x', method: 'GET' }, false).ok).toBe(false);
+    expect(previewRequest({ url: 'http://192.168.1.9:8080/x', method: 'GET' }, true).ok).toBe(true);
+  });
+  it('caps long responses', () => {
+    const capped = capText('x'.repeat(25_000));
+    expect(capped.truncated).toBe(true);
+    expect(capped.text.length).toBeLessThan(20_100);
+  });
+});
+
+describe('MCP tool-call result parsing (Phase 8)', () => {
+  it('extracts text content items', () => {
+    expect(parseToolCallText({ content: [{ type: 'text', text: 'hello' }, { type: 'text', text: 'world' }] })).toBe('hello\nworld');
+    expect(parseToolCallText({ structuredContent: { a: 1 } })).toContain('"a": 1');
+  });
+});

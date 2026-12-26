@@ -11,7 +11,9 @@ import { resolveModel, refFor } from './lib/router';
 import { catalogueCategories, fetchCatalogue, filterCatalogue, parseCataloguePayload, type CatalogueFilter } from './lib/catalogue';
 import { renderMarkdown } from './lib/markdown';
 import { vaultUnlock, vaultLock, vaultIsUnlocked, encryptSecret, decryptSecret } from './lib/vault';
-import { mcpRpc, mcpServerVerdict, parseToolNames } from './lib/mcp';
+import { mcpRpc, mcpServerVerdict, parseToolNames, mcpCallTool, parseToolCallText } from './lib/mcp';
+import { describeLocalModel, type LocalModel } from './lib/localModels';
+import { previewRequest, runApiRequest, HTTP_METHODS, type ApiRequestSpec, type ApiResult } from './lib/apiRunner';
 
 type Tab = 'chat' | 'models' | 'apis' | 'tools' | 'assistants' | 'settings';
 
@@ -66,6 +68,7 @@ export default function App() {
   const [catalogue, setCatalogue] = useState<CatalogueEntry[]>([]);
   const [catalogueAt, setCatalogueAt] = useState<number | null>(null);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
+  const [localModels, setLocalModels] = useState<LocalModel[]>([]);
 
   const [vaultOpen, setVaultOpen] = useState(false);
   const [passphrase, setPassphrase] = useState('');
@@ -112,6 +115,7 @@ export default function App() {
         setActiveAssistantId(asst[0].id);
         setConversations((await dbAll<Conversation>('conversations')).sort((a, b) => b.updatedAt - a.updatedAt));
         setProviders(await dbAll<ProviderProfile>('providers'));
+        setLocalModels(await dbAll<LocalModel>('localModels'));
         setCatalogue(await dbAll<CatalogueEntry>('catalogue'));
         const s = await metaGet<{ value: Settings }>('settings');
         if (s?.value) setSettings({ ...DEFAULT_SETTINGS, ...s.value });
@@ -393,11 +397,21 @@ export default function App() {
               setBanner(`"${p.name}" model listing: ${status}.`);
             }}
             onDefault={async (ref) => void saveSettings({ ...settings, defaultModelRef: ref || null })}
+            localModels={localModels}
+            onAddLocal={async (items) => {
+              const list = [...localModels, ...items];
+              setLocalModels(list);
+              for (const m of items) await dbPut('localModels', m);
+            }}
+            onDeleteLocal={async (id) => {
+              await dbDelete('localModels', id);
+              setLocalModels(localModels.filter((m) => m.id !== id));
+            }}
           />
         )}
         {tab === 'apis' && (
           <ApisView
-            entries={catalogue} importedAt={catalogueAt} online={online}
+            entries={catalogue} importedAt={catalogueAt} online={online} allowPrivate={settings.allowPrivateEndpoints}
             onImport={async () => {
               try {
                 const entries = await fetchCatalogue();
@@ -640,7 +654,11 @@ function ModelsView(props: {
   onSave: (p: ProviderProfile, key?: string) => Promise<void>;
   onDelete: (id: string) => void; onTest: (p: ProviderProfile) => void;
   onDefault: (ref: string) => void;
+  localModels: LocalModel[];
+  onAddLocal: (items: LocalModel[]) => Promise<void>;
+  onDeleteLocal: (id: string) => void;
 }) {
+  const localFileRef = useRef<HTMLInputElement>(null);
   const [presetId, setPresetId] = useState('groq');
   const [name, setName] = useState('');
   const [baseUrl, setBaseUrl] = useState(PROVIDER_PRESETS[0].baseUrl);
@@ -723,6 +741,38 @@ function ModelsView(props: {
         <button className={btnCls} type="submit">Add provider</button>
       </form>
 
+      <section className="flex flex-col gap-2 rounded-2xl border border-atlas-line bg-atlas-panel p-3.5">
+        <h3 className="font-bold">Local GGUF models (registry)</h3>
+        <p className="text-sm text-atlas-dim">
+          Register .gguf files you keep on this phone to record size, quantisation and a memory estimate for the
+          Redmi's 6 GB RAM. <strong className="text-atlas-warn">Registering does not run a model</strong> — to chat
+          with one, add it in a local engine (llama.cpp/Atomic Chat/LM Studio, or Termux on this phone) and add
+          that engine as a provider above.
+        </p>
+        <input ref={localFileRef} type="file" accept=".gguf" multiple hidden
+          onChange={async (e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            if (!files.length) return;
+            await props.onAddLocal(files.map((f) => describeLocalModel(uid('lm'), f.name, f.size)));
+          }} />
+        <button className={ghostCls} onClick={() => localFileRef.current?.click()}>＋ Register .gguf file(s)…</button>
+        {props.localModels.map((m) => (
+          <div key={m.id} className="rounded-xl border border-atlas-line bg-atlas-panel2 p-3 text-sm">
+            <div className="flex items-center gap-2">
+              <strong className="min-w-0 flex-1 truncate">{m.fileName}</strong>
+              <button className="px-2 py-1 text-atlas-bad" aria-label="Remove model" onClick={() => props.onDeleteLocal(m.id)}>🗑</button>
+            </div>
+            <p className="mt-1 text-xs text-atlas-dim">
+              {(m.sizeBytes / 1e9).toFixed(2)} GB{m.paramsB ? ` · ~${m.paramsB}B params` : ' · params unknown from filename'}
+              {m.quant ? ` · ${m.quant}` : ''} · est. RAM {m.estRamGB} GB
+            </p>
+            <p className="mt-0.5 text-xs">{m.fitsNote}</p>
+          </div>
+        ))}
+        {props.localModels.length === 0 && <p className="text-xs text-atlas-dim">No local models registered yet.</p>}
+      </section>
+
       {props.resolved && (
         <p className="text-xs text-atlas-dim">Router now: <strong className="text-atlas-text">{props.resolved.provider.name} · {props.resolved.modelId}</strong> via {props.resolved.source}.</p>
       )}
@@ -732,10 +782,15 @@ function ModelsView(props: {
 
 // ─── APIs catalogue ─────────────────────────────────────────────────────────
 function ApisView(props: {
-  entries: CatalogueEntry[]; importedAt: number | null; online: boolean;
+  entries: CatalogueEntry[]; importedAt: number | null; online: boolean; allowPrivate: boolean;
   onImport: () => void; onImportFile: (f: File) => void; onPing: (e: CatalogueEntry) => void;
 }) {
   const [filter, setFilter] = useState<CatalogueFilter>({ query: '', category: 'all', auth: 'all', httpsOnly: false, cors: 'all' });
+  const [spec, setSpec] = useState<ApiRequestSpec>({ url: '', method: 'GET', queryText: '', bodyText: '' });
+  const [preview, setPreview] = useState<ReturnType<typeof previewRequest> | null>(null);
+  const [runResult, setRunResult] = useState<ApiResult | null>(null);
+  const [runBusy, setRunBusy] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
   const filtered = useMemo(() => filterCatalogue(props.entries, filter), [props.entries, filter]);
   const categories = useMemo(() => catalogueCategories(props.entries), [props.entries]);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -760,6 +815,51 @@ function ApisView(props: {
         {props.entries.length} APIs cached{props.importedAt ? ` · imported ${fmtTime(props.importedAt)}` : ''}.
         {!props.online && ' You are offline — showing the cached catalogue.'}
       </p>
+
+
+      <section className="flex flex-col gap-2.5 rounded-2xl border border-atlas-line bg-atlas-panel p-3.5">
+        <h3 className="font-bold">Try an API call — you confirm first</h3>
+        <p className="text-xs text-atlas-dim">
+          Catalogue links are documentation pages, not ready endpoints. Compose a request, preview exactly where
+          it will go (SSRF-checked), then run it. Responses are capped at 20k characters. No key is stored by this tool.
+        </p>
+        <div className="flex gap-2">
+          <select className="w-28 shrink-0 rounded-xl border border-atlas-line bg-atlas-panel px-2 py-2.5 text-[15px]"
+            value={spec.method} onChange={(e) => { setSpec({ ...spec, method: e.target.value as ApiRequestSpec['method'] }); setPreview(null); }}>
+            {HTTP_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+          <input className={inputCls} placeholder="https://api.example.com/v1/endpoint" value={spec.url} inputMode="url"
+            onChange={(e) => { setSpec({ ...spec, url: e.target.value }); setPreview(null); }} />
+        </div>
+        <input className={inputCls} placeholder="Query e.g. q=owls&count=3 (optional)" value={spec.queryText ?? ''}
+          onChange={(e) => { setSpec({ ...spec, queryText: e.target.value }); setPreview(null); }} />
+        {spec.method !== 'GET' && spec.method !== 'DELETE' && (
+          <textarea className={inputCls} rows={3} placeholder='JSON body e.g. {"hello":"world"}' value={spec.bodyText ?? ''}
+            onChange={(e) => { setSpec({ ...spec, bodyText: e.target.value }); setPreview(null); }} />
+        )}
+        <div className="flex gap-2">
+          <button className={ghostCls} onClick={() => setPreview(previewRequest(spec, props.allowPrivate))}>Preview request</button>
+          <button className={btnCls} disabled={!preview?.ok || runBusy}
+            onClick={async () => {
+              setRunBusy(true); setRunError(null); setRunResult(null);
+              try { setRunResult(await runApiRequest(spec, { allowPrivate: props.allowPrivate })); }
+              catch (e) { setRunError(e instanceof Error ? e.message : String(e)); }
+              finally { setRunBusy(false); }
+            }}>{runBusy ? 'Running…' : '▶ Run request'}</button>
+        </div>
+        {preview && (
+          preview.ok
+            ? <p className="break-all text-xs text-atlas-good">Will call: {preview.finalUrl}</p>
+            : <p className="text-xs text-atlas-bad">Blocked: {preview.reason}</p>
+        )}
+        {runError && <p className="text-xs text-atlas-bad">Error: {runError}</p>}
+        {runResult && (
+          <div className="rounded-xl border border-atlas-line bg-atlas-panel2 p-3">
+            <p className="text-xs font-semibold">HTTP {runResult.status} {runResult.ok ? '' : '(error status)'} {runResult.contentType}</p>
+            <pre className="scroll-thin mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{runResult.text}</pre>
+          </div>
+        )}
+      </section>
 
       <input className={inputCls} placeholder="Search APIs…" value={filter.query}
         onChange={(e) => setFilter({ ...filter, query: e.target.value })} />
@@ -804,6 +904,7 @@ function ApisView(props: {
               <a className="rounded-xl border border-atlas-line px-3 py-2 text-sm text-atlas-accent min-h-[44px] flex items-center"
                 href={e.link} target="_blank" rel="noopener noreferrer">Docs ↗</a>
               <button className={ghostCls} onClick={() => props.onPing(e)}>Check availability</button>
+              <button className={ghostCls} onClick={() => { setSpec((prev) => ({ ...prev, url: e.link })); setPreview(null); }}>Use as base URL ↑</button>
             </div>
           </article>
         ))}
@@ -817,7 +918,7 @@ function ApisView(props: {
   );
 }
 
-// ─── MCP tools ──────────────────────────────────────────────────────────────
+// ─── MCP tools ─────────────────────────────────────────────────────────────────
 function ToolsView(props: {
   servers: McpServerConfig[]; onSave: (s: McpServerConfig[]) => Promise<void>; setBanner: (s: string) => void;
 }) {
@@ -831,7 +932,7 @@ function ToolsView(props: {
       <p className="text-sm text-atlas-dim">
         Model Context Protocol servers extend ATLAS with tools. HTTP/SSE servers can connect from this phone;
         STDIO servers cannot run in a browser — put them behind an HTTP bridge on your LAN (the app will say so).
-        Nothing runs unless you enable the server here.
+        Nothing runs unless you enable the server here, discover its tools, and confirm each call below.
       </p>
       {props.servers.map((s) => {
         const verdict = mcpServerVerdict(s);
@@ -868,6 +969,7 @@ function ToolsView(props: {
               <button className="rounded-xl border border-atlas-bad/50 px-3 py-2 text-sm text-atlas-bad min-h-[44px]"
                 onClick={() => void props.onSave(props.servers.filter((x) => x.id !== s.id))}>Remove</button>
             </div>
+            {verdict.ok && s.discoveredTools.length > 0 && <McpCallBox server={s} />}
           </div>
         );
       })}
@@ -898,6 +1000,40 @@ function ToolsView(props: {
         )}
         <button className={btnCls} type="submit">Add server</button>
       </form>
+    </div>
+  );
+}
+
+function McpCallBox({ server }: { server: McpServerConfig }) {
+  const [tool, setTool] = useState(server.discoveredTools[0] ?? '');
+  const [argsText, setArgsText] = useState('{}');
+  const [busy, setBusy] = useState(false);
+  const [out, setOut] = useState<string | null>(null);
+  return (
+    <div className="mt-3 rounded-xl border border-atlas-line bg-atlas-panel2 p-3">
+      <p className="text-xs font-semibold">Call a tool — confirm before it runs</p>
+      <div className="mt-2 flex flex-col gap-2">
+        <select className={inputCls} value={tool} onChange={(e) => setTool(e.target.value)}>
+          {server.discoveredTools.map((t) => <option key={t} value={t}>{t}</option>)}
+        </select>
+        <textarea className={inputCls} rows={3} value={argsText} onChange={(e) => setArgsText(e.target.value)}
+          placeholder='Arguments JSON e.g. {"path":"/notes.txt"}' />
+        <button className={btnCls} disabled={busy || !tool || !server.enabled}
+          onClick={async () => {
+            let args: Record<string, unknown>;
+            try { args = JSON.parse(argsText || '{}') as Record<string, unknown>; }
+            catch { setOut('⚠️ Arguments must be valid JSON object.'); return; }
+            setBusy(true); setOut(null);
+            try {
+              const result = await mcpCallTool(server, tool, args);
+              setOut(parseToolCallText(result));
+            } catch (e) {
+              setOut(`⚠️ ${e instanceof Error ? e.message : String(e)}`);
+            } finally { setBusy(false); }
+          }}>{busy ? 'Calling…' : `▶ Call ${tool || 'tool'} on ${server.name}`}</button>
+        {!server.enabled && <p className="text-xs text-atlas-warn">Server is disabled — enable it above to call tools.</p>}
+        {out && <pre className="scroll-thin max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-atlas-panel p-2.5 text-xs">{out}</pre>}
+      </div>
     </div>
   );
 }

@@ -73,17 +73,17 @@ nothing pretends otherwise.
 
 | Phase | State |
 |---|---|
-| 1 Foundation | ✅ This commit — scaffold, types, storage, vault, docs, CI, 16 tests |
+| 1 Foundation | ✅ This commit — scaffold, types, storage, vault, docs, CI, 16 tests (22 after 26 Dec increment) |
 | 2 Mobile UI + PWA | ✅ Shell in this commit (installable manifest/SW, 6 tabs, themes); polish ongoing |
 | 3 Conversations + IndexedDB | ✅ CRUD/search/export in this commit |
 | 4 Cloud providers + router | ✅ OpenAI-compatible streaming in this commit; **needs owner's free API key to verify live chat** |
-| 5 Local inference | 📄 Researched in `LOCAL_INFERENCE.md`; engine-endpoint provider built, in-browser GGUF is a later experiment |
+| 5 Local inference | ◐ GGUF registry (filename parsing, RAM estimates for 6 GB) + engine-endpoint provider built; in-browser GGUF still a later experiment |
 | 6 Catalogue importer | ✅ Import/search/filter/offline cache in this commit; live import unverified from sandbox (network allowlist) — works from the phone's browser |
-| 7 API integration framework | ◐ SSRF guard + catalogue availability check in; generic REST adapter runner is next |
-| 8 MCP framework | ◐ Registry + HTTP `tools/list` discovery in; tool execution loop is next |
+| 7 API integration framework | ◐ Confirm-before-run REST runner (SSRF-checked, size-capped) + availability checks in |
+| 8 MCP framework | ◐ Registry + HTTP `tools/list` discovery + confirm-before-call `tools/call` in; model-driven tool loop is next |
 | 9 ATLAS assistant | ◐ Seeded with anti-fabrication/source-labelling prompt; research workflow/tools next |
 | 10 Security + offline | ◐ Vault/SSRF/offline UI in; hardening audit ongoing |
-| 11 Testing/perf | ◐ 16 unit tests green, bundle budget met; Redmi device checklist in `TESTING.md` |
+| 11 Testing/perf | ◐ 22 unit tests green, bundle budget met; Redmi device checklist in `TESTING.md` |
 | 12 APK via GitHub Actions | 📄 Workflow + guide in `ANDROID.md` (manual trigger, experimental — not yet run) |
 
 Linear tracking: project **ATLAS AI** → issues IAN-73 … IAN-84 (Phases 6,5,4,3,1,2,9,11,12,8,10,7).

@@ -62,3 +62,28 @@ export function parseToolNames(listResult: unknown): string[] {
   if (!Array.isArray(tools)) return [];
   return tools.map((t) => String(t.name ?? '')).filter(Boolean);
 }
+
+/** Call one MCP tool. The UI requires explicit user confirmation first. */
+export async function mcpCallTool(
+  server: McpServerConfig,
+  name: string,
+  args: Record<string, unknown>,
+  timeoutMs = 30_000,
+): Promise<unknown> {
+  if (!server.enabled) throw new Error(`MCP server "${server.name}" is disabled.`);
+  return mcpRpc(server, 'tools/call', { name, arguments: args }, timeoutMs);
+}
+
+/** Extract readable text from a tools/call result (content[] text items). */
+export function parseToolCallText(result: unknown): string {
+  const r = result as { content?: Array<{ type?: string; text?: unknown }>; structuredContent?: unknown };
+  const parts: string[] = [];
+  if (Array.isArray(r?.content)) {
+    for (const c of r.content) {
+      if (typeof c?.text === 'string') parts.push(c.text);
+    }
+  }
+  if (parts.length) return parts.join('\n');
+  if (r?.structuredContent !== undefined) return JSON.stringify(r.structuredContent, null, 2).slice(0, 8000);
+  return JSON.stringify(result, null, 2)?.slice(0, 8000) ?? '(empty result)';
+}

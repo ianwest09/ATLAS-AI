@@ -3,10 +3,10 @@
 // Falls back to an in-memory Map when IndexedDB is unavailable (tests/SSR),
 // so the app logic is testable without a browser database.
 
-export type StoreName = 'conversations' | 'assistants' | 'providers' | 'catalogue' | 'meta';
+export type StoreName = 'conversations' | 'assistants' | 'providers' | 'catalogue' | 'meta' | 'localModels';
 
 const DB_NAME = 'atlas-ai';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const memory = new Map<string, Map<string, unknown>>();
 const memStore = (s: string) => {
@@ -21,7 +21,7 @@ function openDB(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const s of ['conversations', 'assistants', 'providers', 'catalogue', 'meta'] as StoreName[]) {
+      for (const s of ['conversations', 'assistants', 'providers', 'catalogue', 'meta', 'localModels'] as StoreName[]) {
         if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
       }
     };
@@ -84,7 +84,7 @@ export const metaSet = (key: string, value: unknown) =>
   dbPut('meta', { id: key, value } as { id: string });
 
 export async function wipeAll(): Promise<void> {
-  for (const s of ['conversations', 'assistants', 'providers', 'catalogue', 'meta'] as StoreName[]) {
+  for (const s of ['conversations', 'assistants', 'providers', 'catalogue', 'meta', 'localModels'] as StoreName[]) {
     await dbClear(s);
   }
 }

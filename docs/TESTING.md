@@ -8,8 +8,13 @@
   round-trip with re-unlock and locked-vault rejection.
 - `npm run build` — `tsc --noEmit` + Vite production build (+ PWA precache).
 
-**Last verified (26 Dec 2026, sandbox): 16/16 tests pass; build green;
-JS gzip ≈ 62 kB.**
+**Last verified (26 Dec 2026, sandbox): 22/22 tests pass; build green;
+JS gzip ≈ 64 kB. CI on PR #1 also green.**
+
+Live-endpoint probe (26 Dec): api.publicapis.org, api.groq.com and
+openrouter.ai are unreachable from the Arena sandbox (network allowlist) —
+live chat/import are therefore verified only via fixtures here and must be
+confirmed in the phone browser with a real key.
 
 ## Manual checklist — Redmi Note 10 Pro (owner, ~10 min)
 - [ ] Install PWA from home-screen icon; app opens full-screen.
