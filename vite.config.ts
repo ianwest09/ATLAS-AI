@@ -1,3 +1,4 @@
+declare const process: { env: Record<string, string | undefined> };
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -6,6 +7,8 @@ import { VitePWA } from 'vite-plugin-pwa';
 // ATLAS AI PWA config. Host 0.0.0.0 + permissive allowedHosts so the Arena
 // live preview (https://{port}-{sandbox}.e2b.app) works without config.
 export default defineConfig({
+  // GitHub Pages serves this repo under /ATLAS-AI/; Arena/Vercel serve at root.
+  base: process.env.VITE_BASE || '/',
   plugins: [
     react(),
     tailwindcss(),
@@ -21,8 +24,8 @@ export default defineConfig({
         background_color: '#0b1220',
         display: 'standalone',
         orientation: 'portrait',
-        scope: '/',
-        start_url: '/',
+        scope: './',
+        start_url: './',
         categories: ['productivity', 'utilities'],
         icons: [
           { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
