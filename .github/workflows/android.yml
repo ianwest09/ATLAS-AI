@@ -1,0 +1,30 @@
+name: Build ATLAS APK (experimental)
+# Manual trigger only. Phase 12 is NOT yet verified end-to-end — see docs/ANDROID.md.
+on:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - run: npm ci
+      - run: npm run build
+      - name: Wrap PWA with Capacitor (debug APK)
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "ATLAS AI" ai.atlas.app --web-dir=dist
+          npx cap add android
+          npx cap sync android
+          cd android && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atlas-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
