@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseCataloguePayload, filterCatalogue } from './catalogue';
 import { validateOutboundUrl } from './ssrf';
-import { drainSseBuffer, parseChatCompletionResponse, parseModelsPayload, parseSseDelta } from './providers';
+import { drainSseBuffer, httpErrorHint, openRouterKeyProblem, parseChatCompletionResponse, parseModelsPayload, parseSseDelta } from './providers';
 import { resolveModel } from './router';
 import { renderMarkdown, escapeHtml } from './markdown';
 import { createAtlasAssistant } from './assistants';
@@ -242,5 +242,22 @@ describe('MCP → OpenAI tool definitions (Phase 8)', () => {
     expect(byFunctionName.get(tools[1].function.name)?.toolName).toBe('search_web');
     expect(tools[2].function.name.length).toBeLessThanOrEqual(64);
     expect(tools[1].function.parameters).toEqual({ type: 'object', properties: {} });
+  });
+});
+
+describe('HTTP error hints + OpenRouter key check (Phase 4)', () => {
+  it('explains common status codes in plain language', () => {
+    expect(httpErrorHint(401)).toContain('Authentication failed');
+    expect(httpErrorHint(402)).toContain('credits');
+    expect(httpErrorHint(404)).toContain('model ID');
+    expect(httpErrorHint(429)).toContain('Rate limited');
+    expect(httpErrorHint(418)).toBe('');
+  });
+  it('flags an invalid OpenRouter key even though /models is public', () => {
+    expect(openRouterKeyProblem(200, '{"data":{"usage":0}}')).toBeNull();
+    const problem = openRouterKeyProblem(401, '{"error":{"message":"User not found."}}');
+    expect(problem).toContain('HTTP 401');
+    expect(problem).toContain('Authentication failed');
+    expect(problem).toContain('User not found');
   });
 });

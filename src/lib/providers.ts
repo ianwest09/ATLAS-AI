@@ -142,6 +142,29 @@ export function parseModelsPayload(json: unknown): string[] {
   return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
 }
 
+/** Human explanation for common HTTP failures. Empty for unmapped codes. */
+export function httpErrorHint(status: number): string {
+  switch (status) {
+    case 401: return 'Authentication failed — the API key is missing, invalid, expired, or belongs to a different provider.';
+    case 402: return 'Payment required — this model/route needs provider credits; try a :free model instead.';
+    case 403: return 'Forbidden — the key lacks permission or access to this model.';
+    case 404: return 'Not found — check the model ID exists on this provider (use its model list).';
+    case 429: return 'Rate limited — wait a moment, then try again (or another model).';
+    default: return '';
+  }
+}
+
+/**
+ * OpenRouter's GET /models is public, so a successful listing does NOT prove
+ * the key works. Its GET /auth/key requires a valid key — probe that too.
+ * Returns a problem description, or null when the key checks out.
+ */
+export function openRouterKeyProblem(status: number, body: string): string | null {
+  if (status >= 200 && status < 300) return null;
+  const hint = httpErrorHint(status);
+  return `the API key check failed (HTTP ${status})${hint ? ` — ${hint}` : ''} ${body.slice(0, 160)}`.trim();
+}
+
 /** Extract a delta text chunk from one SSE `data:` payload. Exported for tests. */
 export function parseSseDelta(payload: string): string | null {
   const trimmed = payload.trim();
@@ -229,7 +252,8 @@ export async function* streamChat(req: ChatRequest): AsyncGenerator<string> {
   if (!res.ok) {
     clearTimeout(timer);
     const body = await res.text().catch(() => '');
-    throw new Error(`Provider returned HTTP ${res.status}. ${body.slice(0, 240)}`);
+    const hint = httpErrorHint(res.status);
+    throw new Error(`Provider returned HTTP ${res.status}.${hint ? ` ${hint}` : ''} ${body.slice(0, 240)}`);
   }
   if (!res.body) {
     clearTimeout(timer);
@@ -304,6 +328,22 @@ export async function testProviderDetailed(
     }
     const json = await res.json().catch(() => null);
     const models = parseModelsPayload(json);
+    if (provider.baseUrl.includes('openrouter.ai')) {
+      if (!apiKey) {
+        return { status: 'online', message: `Online — ${models.length} model(s) listed. Note: OpenRouter's listing is public; chat still needs a valid key.`, models };
+      }
+      try {
+        const keyRes = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/auth/key`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        const problem = openRouterKeyProblem(keyRes.status, await keyRes.text().catch(() => ''));
+        if (problem) return { status: 'error', message: `Models listed (${models.length}), but ${problem}`, models };
+      } catch {
+        return { status: 'online', message: `Online — ${models.length} model(s) listed (API-key check could not be completed).`, models };
+      }
+    }
     return {
       status: 'online',
       message: models.length ? `Online — ${models.length} model(s) listed.` : 'Online — endpoint reachable, but no models were listed.',
@@ -389,7 +429,8 @@ export async function chatCompletionOnce(req: ChatOnceRequest): Promise<ChatComp
   clearTimeout(timer);
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    throw new Error(`Provider returned HTTP ${res.status}. ${body.slice(0, 240)}`);
+    const hint = httpErrorHint(res.status);
+    throw new Error(`Provider returned HTTP ${res.status}.${hint ? ` ${hint}` : ''} ${body.slice(0, 240)}`);
   }
   const json = await res.json().catch(() => null);
   if (!json) throw new Error('Provider returned a non-JSON response.');
