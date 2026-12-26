@@ -73,6 +73,18 @@ export interface Settings {
   defaultModelRef: string | null;
   allowPrivateEndpoints: boolean; // required for LAN local engines
   requestTimeoutMs: number;
+  /** Let the chat model call enabled MCP tools (confirm-before-each-call). */
+  mcpToolsInChat?: boolean;
+}
+
+/** OpenAI-compatible function-tool definition sent to chat-completions APIs. */
+export interface OpenAiToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description?: string;
+    parameters: Record<string, unknown>;
+  };
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -80,6 +92,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultModelRef: null,
   allowPrivateEndpoints: true,
   requestTimeoutMs: 120000,
+  mcpToolsInChat: false,
 };
 
 /** One row of the Free APIs catalogue (api.publicapis.org/entries). */

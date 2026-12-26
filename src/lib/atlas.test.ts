@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { parseCataloguePayload, filterCatalogue } from './catalogue';
 import { validateOutboundUrl } from './ssrf';
-import { drainSseBuffer, parseSseDelta } from './providers';
+import { drainSseBuffer, parseChatCompletionResponse, parseModelsPayload, parseSseDelta } from './providers';
 import { resolveModel } from './router';
 import { renderMarkdown, escapeHtml } from './markdown';
 import { createAtlasAssistant } from './assistants';
 import { vaultUnlock, encryptSecret, decryptSecret, vaultLock, vaultIsUnlocked } from './vault';
-import type { ProviderProfile, Settings } from './types';
+import type { McpServerConfig, ProviderProfile, Settings } from './types';
 
 const provider = (id: string): ProviderProfile => ({
   id,
@@ -141,7 +141,7 @@ describe('vault', () => {
 
 import { describeLocalModel, parseGgufFilename, estimateRamGB } from './localModels';
 import { previewRequest, capText } from './apiRunner';
-import { parseToolCallText } from './mcp';
+import { buildOpenAiTools, parseToolCallText, parseToolDefs } from './mcp';
 
 describe('local GGUF registry (Phase 5)', () => {
   it('parses params + quant from filenames', () => {
@@ -183,5 +183,64 @@ describe('MCP tool-call result parsing (Phase 8)', () => {
   it('extracts text content items', () => {
     expect(parseToolCallText({ content: [{ type: 'text', text: 'hello' }, { type: 'text', text: 'world' }] })).toBe('hello\nworld');
     expect(parseToolCallText({ structuredContent: { a: 1 } })).toContain('"a": 1');
+  });
+});
+
+describe('provider model lists + tool-call responses (Phases 4/8)', () => {
+  it('parses /models payloads: string ids, deduped and sorted', () => {
+    expect(parseModelsPayload({ data: [{ id: 'b-model' }, { id: 'a-model' }, { id: 'b-model' }, { id: 42 }, {}] })).toEqual(['a-model', 'b-model']);
+    expect(parseModelsPayload({})).toEqual([]);
+    expect(parseModelsPayload(null)).toEqual([]);
+  });
+  it('parses a plain non-streaming completion', () => {
+    const r = parseChatCompletionResponse({ choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }] });
+    expect(r.content).toBe('hello');
+    expect(r.toolCalls).toEqual([]);
+    expect(r.finishReason).toBe('stop');
+  });
+  it('parses requested tool calls with argument/id fallbacks', () => {
+    const r = parseChatCompletionResponse({
+      choices: [{
+        message: {
+          content: null,
+          tool_calls: [
+            { id: 'c1', type: 'function', function: { name: 'mcp_srv__search', arguments: '{"q":"owls"}' } },
+            { type: 'function', function: { name: 'mcp_srv__ping' } },
+            { type: 'function', function: {} },
+          ],
+        },
+        finish_reason: 'tool_calls',
+      }],
+    });
+    expect(r.toolCalls).toHaveLength(2);
+    expect(r.toolCalls[0]).toEqual({ id: 'c1', type: 'function', function: { name: 'mcp_srv__search', arguments: '{"q":"owls"}' } });
+    expect(r.toolCalls[1].id).toBe('call-1');
+    expect(r.toolCalls[1].function.arguments).toBe('{}');
+  });
+});
+
+describe('MCP → OpenAI tool definitions (Phase 8)', () => {
+  const srv: McpServerConfig = { id: 'srv-1', name: 'Search', transport: 'http', url: 'https://mcp.example.com', enabled: true, discoveredTools: [] };
+  it('parses full tool defs and drops nameless rows', () => {
+    const defs = parseToolDefs({ tools: [
+      { name: 'search.web', description: 'Web search', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } },
+      { description: 'no name' },
+    ] });
+    expect(defs).toHaveLength(1);
+    expect(defs[0]).toMatchObject({ name: 'search.web', description: 'Web search' });
+    expect(defs[0].inputSchema).toMatchObject({ type: 'object' });
+  });
+  it('sanitises function names, keeps a server/tool lookup, caps at 64 chars', () => {
+    const { tools, byFunctionName } = buildOpenAiTools([{ server: srv, tools: [
+      { name: 'search.web', inputSchema: { type: 'object', properties: {} } },
+      { name: 'search_web' },
+      { name: 'x'.repeat(90) },
+    ] }]);
+    expect(tools[0].function.name).toBe('mcp_srv-1__search_web');
+    expect(byFunctionName.get('mcp_srv-1__search_web')?.toolName).toBe('search.web');
+    expect(tools[1].function.name).not.toBe(tools[0].function.name); // collision gets suffix
+    expect(byFunctionName.get(tools[1].function.name)?.toolName).toBe('search_web');
+    expect(tools[2].function.name.length).toBeLessThanOrEqual(64);
+    expect(tools[1].function.parameters).toEqual({ type: 'object', properties: {} });
   });
 });

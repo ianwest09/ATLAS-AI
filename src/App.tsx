@@ -6,12 +6,12 @@ import type {
 import { DEFAULT_SETTINGS, modelRefOf, uid } from './lib/types';
 import { dbAll, dbClear, dbDelete, dbPut, metaGet, metaSet, wipeAll } from './lib/db';
 import { createAssistant, createAtlasAssistant } from './lib/assistants';
-import { PROVIDER_PRESETS, streamChat, testProvider } from './lib/providers';
+import { PROVIDER_PRESETS, chatCompletionOnce, fetchProviderModels, streamChat, testProviderDetailed, toWireMessages } from './lib/providers';
 import { resolveModel, refFor } from './lib/router';
 import { catalogueCategories, fetchCatalogue, filterCatalogue, parseCataloguePayload, type CatalogueFilter } from './lib/catalogue';
 import { renderMarkdown } from './lib/markdown';
 import { vaultUnlock, vaultLock, vaultIsUnlocked, encryptSecret, decryptSecret } from './lib/vault';
-import { mcpRpc, mcpServerVerdict, parseToolNames, mcpCallTool, parseToolCallText } from './lib/mcp';
+import { buildOpenAiTools, mcpRpc, mcpServerVerdict, parseToolDefs, parseToolNames, mcpCallTool, parseToolCallText } from './lib/mcp';
 import { describeLocalModel, type LocalModel } from './lib/localModels';
 import { previewRequest, runApiRequest, HTTP_METHODS, type ApiRequestSpec, type ApiResult } from './lib/apiRunner';
 
@@ -67,6 +67,7 @@ export default function App() {
   // Session-only API keys (never persisted in plaintext). Encrypted-at-rest
   // copies live on ProviderProfile.encryptedKey via the vault.
   const [sessionKeys, setSessionKeys] = useState<Record<string, string>>({});
+  const [modelLists, setModelLists] = useState<Record<string, string[]>>({});
 
   const [catalogue, setCatalogue] = useState<CatalogueEntry[]>([]);
   const [catalogueAt, setCatalogueAt] = useState<number | null>(null);
@@ -264,28 +265,98 @@ export default function App() {
     setStreaming(true);
     try {
       const providerForCall: ProviderProfile = { ...resolved.provider, modelId: resolved.modelId };
-      for await (const acc of streamChat({
-        provider: providerForCall,
-        apiKey,
-        messages: conv.messages.filter((m) => m.id !== assistantMsg.id),
-        systemPrompt: activeAssistant?.systemPrompt,
-        temperature: activeAssistant?.temperature,
-        signal: controller.signal,
-        timeoutMs: settings.requestTimeoutMs,
-      })) {
-        conv = { ...conv, messages: conv.messages.map((m) => (m.id === assistantMsg.id ? { ...m, content: acc } : m)), updatedAt: Date.now() };
-        setConversations((prev) => prev.map((c) => (c.id === conv!.id ? conv! : c)));
-      }
-      if (!conv.messages.find((m) => m.id === assistantMsg.id)?.content) {
-        conv = { ...conv, messages: conv.messages.map((m) => (m.id === assistantMsg.id ? { ...m, content: '*(empty response from provider — try Regenerate)*' } : m)) };
+      const updateAssistant = (content: string) => {
+        const base = conv!;
+        conv = { ...base, messages: base.messages.map((m) => (m.id === assistantMsg.id ? { ...m, content } : m)), updatedAt: Date.now() };
+        setConversations((prev) => prev.map((c) => (c.id === base.id ? conv! : c)));
+      };
+      if (settings.mcpToolsInChat) {
+        // Model-driven MCP loop: offer enabled servers' tools to the model,
+        // confirm EVERY call with the user, feed results back (max 4 rounds).
+        const enabledServers = mcpServers.filter((srv) => srv.enabled && mcpServerVerdict(srv).ok);
+        if (!enabledServers.length) {
+          throw new Error('MCP tools in chat is ON, but no MCP server is enabled. Open Tools → enable a server and tap Discover tools — or turn this off in Tools.');
+        }
+        const grouped: Array<{ server: McpServerConfig; tools: ReturnType<typeof parseToolDefs> }> = [];
+        const discoverErrors: string[] = [];
+        for (const server of enabledServers) {
+          try {
+            const defs = parseToolDefs(await mcpRpc(server, 'tools/list'));
+            if (defs.length) grouped.push({ server, tools: defs });
+          } catch (e) {
+            discoverErrors.push(`${server.name}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+        if (!grouped.length) {
+          throw new Error(`No MCP tools could be discovered.${discoverErrors.length ? ` ${discoverErrors.join(' | ')}` : ''} Check the Tools tab, or turn MCP-in-chat off.`);
+        }
+        const { tools, byFunctionName } = buildOpenAiTools(grouped);
+        const wire = toWireMessages(conv.messages.filter((m) => m.id !== assistantMsg.id), activeAssistant?.systemPrompt);
+        const toolLog: string[] = [];
+        let finalText = '';
+        for (let round = 0; round <= 4; round++) {
+          if (controller.signal.aborted) break;
+          const res = await chatCompletionOnce({
+            provider: providerForCall, apiKey, messages: wire,
+            temperature: activeAssistant?.temperature,
+            signal: controller.signal, timeoutMs: settings.requestTimeoutMs,
+            tools: round < 4 ? tools : undefined,
+          });
+          if (!res.toolCalls.length) { finalText = res.content; break; }
+          wire.push({ role: 'assistant', content: res.content || null, tool_calls: res.toolCalls });
+          for (const call of res.toolCalls) {
+            const target = byFunctionName.get(call.function.name);
+            if (!target) {
+              wire.push({ role: 'tool', tool_call_id: call.id, content: `Unknown tool "${call.function.name}".` });
+              continue;
+            }
+            let args: Record<string, unknown> = {};
+            try { args = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>; } catch { args = {}; }
+            const allowed = confirm(`MCP tool call requested by ${providerForCall.name} (${resolved.modelId})\n\nServer: ${target.server.name}\nTool: ${target.toolName}\nArguments: ${JSON.stringify(args)}\n\nAllow this call?`);
+            let resultText: string;
+            if (!allowed) {
+              resultText = 'The user declined this tool call.';
+              toolLog.push(`🚫 Declined ${target.toolName} on ${target.server.name}`);
+            } else {
+              try {
+                resultText = parseToolCallText(await mcpCallTool(target.server, target.toolName, args));
+                toolLog.push(`🔧 ${target.toolName} on ${target.server.name}`);
+              } catch (e) {
+                resultText = `Tool error: ${e instanceof Error ? e.message : String(e)}`;
+                toolLog.push(`⚠️ ${target.toolName} on ${target.server.name} failed`);
+              }
+            }
+            wire.push({ role: 'tool', tool_call_id: call.id, content: resultText.slice(0, 8000) });
+          }
+          updateAssistant(toolLog.join('\n') + '\n\n…');
+          if (round === 4) finalText = res.content;
+        }
+        if (controller.signal.aborted && !finalText) finalText = '*(stopped)*';
+        updateAssistant([...toolLog, finalText.trim()].filter(Boolean).join('\n\n') || '*(empty response from provider — try Regenerate)*');
+      } else {
+        for await (const acc of streamChat({
+          provider: providerForCall,
+          apiKey,
+          messages: conv.messages.filter((m) => m.id !== assistantMsg.id),
+          systemPrompt: activeAssistant?.systemPrompt,
+          temperature: activeAssistant?.temperature,
+          signal: controller.signal,
+          timeoutMs: settings.requestTimeoutMs,
+        })) {
+          updateAssistant(acc);
+        }
+        if (!conv.messages.find((m) => m.id === assistantMsg.id)?.content) {
+          updateAssistant('*(empty response from provider — try Regenerate)*');
+        }
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       const partial = conv.messages.find((m) => m.id === assistantMsg.id)?.content ?? '';
+      const suffix = controller.signal.aborted ? '\n\n*(stopped)*' : `\n\n⚠️ ${msg}`;
       conv = {
         ...conv,
         messages: conv.messages.map((m) =>
-          m.id === assistantMsg.id ? { ...m, content: `${partial}\n\n⚠️ ${msg}` } : m),
+          m.id === assistantMsg.id ? { ...m, content: `${partial}${suffix}` } : m),
       };
     } finally {
       setStreaming(false);
@@ -373,7 +444,7 @@ export default function App() {
         )}
         {tab === 'models' && (
           <ModelsView
-            providers={providers} sessionKeys={sessionKeys} vaultOpen={vaultOpen}
+            providers={providers} sessionKeys={sessionKeys} vaultOpen={vaultOpen} modelLists={modelLists}
             resolved={resolved} settings={settings}
             onSave={async (p, key) => {
               let saved = p;
@@ -394,10 +465,14 @@ export default function App() {
             }}
             onTest={async (p) => {
               const key = await getApiKey(p);
-              const status = await testProvider(p, key);
-              const updated = { ...p, status, statusCheckedAt: Date.now() };
+              const r = await testProviderDetailed(p, key);
+              const updated = { ...p, status: r.status, statusCheckedAt: Date.now() };
               await saveProviders(providers.map((x) => (x.id === p.id ? updated : x)));
-              setBanner(`"${p.name}" model listing: ${status}.`);
+              if (r.models.length) setModelLists((prev) => ({ ...prev, [p.id]: r.models }));
+              const notListed = r.models.length && !r.models.includes(p.modelId)
+                ? ` Note: configured model "${p.modelId}" was not in the returned list — pick the right one below.`
+                : '';
+              setBanner(`"${p.name}": ${r.message}${notListed}`);
             }}
             onDefault={async (ref) => void saveSettings({ ...settings, defaultModelRef: ref || null })}
             localModels={localModels}
@@ -459,7 +534,9 @@ export default function App() {
           />
         )}
         {tab === 'tools' && (
-          <ToolsView servers={mcpServers} onSave={saveMcp} setBanner={setBanner} />
+          <ToolsView servers={mcpServers} onSave={saveMcp} setBanner={setBanner}
+            mcpInChat={settings.mcpToolsInChat ?? false}
+            onToggleMcpInChat={(v) => void saveSettings({ ...settings, mcpToolsInChat: v })} />
         )}
         {tab === 'assistants' && (
           <AssistantsView
@@ -653,6 +730,7 @@ function ChatView(props: {
 // ─── Models / providers ─────────────────────────────────────────────────────
 function ModelsView(props: {
   providers: ProviderProfile[]; sessionKeys: Record<string, string>; vaultOpen: boolean;
+  modelLists: Record<string, string[]>;
   resolved: ReturnType<typeof resolveModel>; settings: Settings;
   onSave: (p: ProviderProfile, key?: string) => Promise<void>;
   onDelete: (id: string) => void; onTest: (p: ProviderProfile) => void;
@@ -667,6 +745,8 @@ function ModelsView(props: {
   const [baseUrl, setBaseUrl] = useState(PROVIDER_PRESETS[0].baseUrl);
   const [modelId, setModelId] = useState('');
   const [apiKey, setApiKey] = useState('');
+  const [formModels, setFormModels] = useState<string[]>([]);
+  const [formMsg, setFormMsg] = useState('');
   const preset = PROVIDER_PRESETS.find((p) => p.id === presetId) ?? PROVIDER_PRESETS[0];
 
   const statusDot = (s: ProviderProfile['status']) =>
@@ -697,6 +777,16 @@ function ModelsView(props: {
               {' · '}
               {p.encryptedKey ? '🔒 key saved encrypted' : props.sessionKeys[p.id] ? '🔑 key held this session only' : '⚠ no key saved'}
             </p>
+            {props.modelLists[p.id]?.length ? (
+              <div className="mt-2">
+                <label className={labelCls}>Model ({props.modelLists[p.id].length} listed — switching keeps your history)</label>
+                <select className={inputCls} value={p.modelId}
+                  onChange={(e) => void props.onSave({ ...p, modelId: e.target.value })}>
+                  {!props.modelLists[p.id].includes(p.modelId) && <option value={p.modelId}>{p.modelId} (configured)</option>}
+                  {props.modelLists[p.id].map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </div>
+            ) : null}
             <div className="mt-2.5 flex flex-wrap gap-2">
               <button className={ghostCls} onClick={() => props.onTest(p)}>Test connection</button>
               <button className={ghostCls} onClick={() => props.onDefault(modelRefOf(p))}>
@@ -736,7 +826,23 @@ function ModelsView(props: {
         <div><label className={labelCls}>Base URL</label>
           <input className={inputCls} required value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} inputMode="url" /></div>
         <div><label className={labelCls}>Model ID</label>
-          <input className={inputCls} value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={preset.modelHint} /></div>
+          <input className={inputCls} list="atlas-model-ids" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={preset.modelHint} />
+          <datalist id="atlas-model-ids">{formModels.map((m) => <option key={m} value={m} />)}</datalist>
+          <button type="button" className={`${ghostCls} mt-2`}
+            onClick={async () => {
+              try {
+                const models = await fetchProviderModels(
+                  { id: 'form-draft', name: preset.name, kind: preset.kind, baseUrl: baseUrl.trim(), modelId: modelId.trim() || preset.modelHint, capabilities: [], status: 'unknown' },
+                  apiKey.trim() || undefined,
+                );
+                setFormModels(models);
+                setFormMsg(models.length ? `Listed ${models.length} model(s) — start typing in Model ID to pick one.` : 'Endpoint reachable, but it listed no models.');
+              } catch (e) {
+                setFormMsg(`Could not list models: ${e instanceof Error ? e.message : String(e)}`);
+              }
+            }}>Fetch model list for this provider</button>
+          {formMsg && <p className="mt-1 text-xs text-atlas-dim">{formMsg}</p>}
+        </div>
         {preset.needsKey && (
           <div><label className={labelCls}>API key {props.vaultOpen ? '(saved encrypted 🔒)' : '(session-only until vault unlocked)'}</label>
             <input className={inputCls} type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-…" /></div>
@@ -924,6 +1030,7 @@ function ApisView(props: {
 // ─── MCP tools ─────────────────────────────────────────────────────────────────
 function ToolsView(props: {
   servers: McpServerConfig[]; onSave: (s: McpServerConfig[]) => Promise<void>; setBanner: (s: string) => void;
+  mcpInChat: boolean; onToggleMcpInChat: (v: boolean) => void;
 }) {
   const [name, setName] = useState('');
   const [transport, setTransport] = useState<McpServerConfig['transport']>('http');
@@ -937,6 +1044,18 @@ function ToolsView(props: {
         STDIO servers cannot run in a browser — put them behind an HTTP bridge on your LAN (the app will say so).
         Nothing runs unless you enable the server here, discover its tools, and confirm each call below.
       </p>
+      <section className="rounded-2xl border border-atlas-line bg-atlas-panel p-3.5">
+        <label className="flex items-start gap-2 text-sm font-semibold">
+          <input type="checkbox" className="mt-1" checked={props.mcpInChat}
+            onChange={(e) => props.onToggleMcpInChat(e.target.checked)} />
+          Let the chat model call these tools
+        </label>
+        <p className="mt-1 text-sm text-atlas-dim">
+          When ON, ATLAS offers enabled servers' tools to the model during chat and you confirm <strong>every</strong> tool
+          call before it runs (max 4 rounds, results are shown in the reply). Needs a tool-calling-capable model;
+          if the model or server can't, the chat says so instead of faking it. Manual calls below always stay available.
+        </p>
+      </section>
       {props.servers.map((s) => {
         const verdict = mcpServerVerdict(s);
         return (

@@ -73,17 +73,17 @@ nothing pretends otherwise.
 
 | Phase | State |
 |---|---|
-| 1 Foundation | ✅ This commit — scaffold, types, storage, vault, docs, CI, 16 tests (22 after 26 Dec increment) |
+| 1 Foundation | ✅ Scaffold, types, storage, vault, docs, CI (27 tests after 26 Dec tool-loop increment) |
 | 2 Mobile UI + PWA | ✅ Shell in this commit (installable manifest/SW, 6 tabs, themes); polish ongoing |
 | 3 Conversations + IndexedDB | ✅ CRUD/search/export in this commit |
-| 4 Cloud providers + router | ✅ OpenAI-compatible streaming in this commit; **needs owner's free API key to verify live chat** |
+| 4 Cloud providers + router | ✅ OpenAI-compatible streaming + `/models` diagnostics (detailed test result, model-list picker/switcher in Models tab); **live chat/model-list verification on the phone with owner's free key still pending** |
 | 5 Local inference | ◐ GGUF registry (filename parsing, RAM estimates for 6 GB) + engine-endpoint provider built; in-browser GGUF still a later experiment |
 | 6 Catalogue importer | ✅ Import/search/filter/offline cache in this commit; live import unverified from sandbox (network allowlist) — works from the phone's browser |
 | 7 API integration framework | ◐ Confirm-before-run REST runner (SSRF-checked, size-capped) + availability checks in |
-| 8 MCP framework | ◐ Registry + HTTP `tools/list` discovery + confirm-before-call `tools/call` in; model-driven tool loop is next |
+| 8 MCP framework | ◐ Registry + `tools/list` + confirm-before-call `tools/call` + **model-driven loop**: opt-in Tools toggle offers enabled servers' tools to tool-capable models, every call confirmed, max 4 rounds, results shown in-reply; live tool-loop test on phone pending |
 | 9 ATLAS assistant | ◐ Seeded with anti-fabrication/source-labelling prompt; research workflow/tools next |
 | 10 Security + offline | ◐ Vault/SSRF/offline UI in; hardening audit ongoing |
-| 11 Testing/perf | ◐ 22 unit tests green, bundle budget met; Redmi device checklist in `TESTING.md` |
+| 11 Testing/perf | ◐ 27 unit tests green, bundle budget met; Redmi device checklist in `TESTING.md` |
 | 12 APK via GitHub Actions | 📄 Workflow + guide in `ANDROID.md` (manual trigger, experimental — not yet run) |
 
 Linear tracking: project **ATLAS AI** → issues IAN-73 … IAN-84 (Phases 6,5,4,3,1,2,9,11,12,8,10,7).
@@ -92,9 +92,10 @@ Linear tracking: project **ATLAS AI** → issues IAN-73 … IAN-84 (Phases 6,5,4
 
 - **Linear** ✅ Project + 12 phase issues created.
 - **Notion** — search for “ATLAS AI” returned nothing; no ATLAS pages exist yet.
-- **Vercel** — account `ianwest09-8268` reachable, but the connector token lacks
-  project-list permission (denied). PWA is deploy-ready (`vercel.json`); deploying
-  needs the token scope fixed by the owner, or use GitHub Pages/Cloudflare Pages.
+- **Vercel** — connector token lacks project-deploy permission (denied); not used.
+- **GitHub Pages** ✅ **Live:** https://ianwest09.github.io/ATLAS-AI/ — repo made public,
+  Pages enabled (source: GitHub Actions); only `main` may publish (github-pages
+  environment policy), so feature branches run CI only and merging to `main` deploys.
 - **Supabase** — 6 existing projects visible, none are ATLAS (sync is a later phase).
 - **GitHub** ✅ repo + CLI working — this is the source of truth.
 - Figma / Google (Drive, Docs, Sheets, Slides, Calendar) / Dropbox — connected;

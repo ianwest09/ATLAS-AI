@@ -5,7 +5,7 @@
 // ATLAS is independent of Atomic Chat; a local engine is just one provider
 // the user may add. No provider or model is ever hardcoded as mandatory.
 
-import type { Message, ProviderProfile } from './types';
+import type { Message, OpenAiToolDefinition, ProviderProfile } from './types';
 import { validateOutboundUrl } from './ssrf';
 
 export interface ProviderPreset {
@@ -73,6 +73,75 @@ export function modelsUrl(baseUrl: string): string {
   return `${baseUrl.replace(/\/+$/, '')}/models`;
 }
 
+/** One message in OpenAI wire format (chat completions / tool results). */
+export interface WireMessage {
+  role: string;
+  content?: string | null;
+  tool_calls?: ToolCallRequest[];
+  tool_call_id?: string;
+}
+
+export interface ToolCallRequest {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
+/** Convert stored conversation messages to wire format (system first). */
+export function toWireMessages(messages: Message[], systemPrompt?: string): WireMessage[] {
+  return [
+    ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
+    ...messages
+      .filter((m) => m.role !== 'system')
+      .map((m) => ({
+        role: m.role,
+        content:
+          m.content +
+          (m.attachments?.length
+            ? `\n\n[Attachments: ${m.attachments.map((a) => a.name).join(', ')}]${m.attachments.some((a) => a.textExcerpt) ? '\n' + m.attachments.map((a) => a.textExcerpt ?? '').join('\n---\n') : ''}`
+            : ''),
+      })),
+  ];
+}
+
+export interface ChatCompletionResult {
+  content: string;
+  toolCalls: ToolCallRequest[];
+  finishReason: string | null;
+}
+
+/** Parse a non-streaming chat completion (content + requested tool calls). */
+export function parseChatCompletionResponse(json: unknown): ChatCompletionResult {
+  const choice = (json as { choices?: Array<Record<string, unknown>> })?.choices?.[0];
+  const msg = (choice?.message ?? {}) as { content?: unknown; tool_calls?: unknown };
+  const content = typeof msg.content === 'string' ? msg.content : '';
+  const toolCalls: ToolCallRequest[] = [];
+  if (Array.isArray(msg.tool_calls)) {
+    for (const raw of msg.tool_calls) {
+      const tc = raw as { id?: unknown; type?: unknown; function?: { name?: unknown; arguments?: unknown } };
+      const name = typeof tc.function?.name === 'string' ? tc.function.name : '';
+      if (!name) continue;
+      toolCalls.push({
+        id: typeof tc.id === 'string' && tc.id ? tc.id : `call-${toolCalls.length}`,
+        type: 'function',
+        function: {
+          name,
+          arguments: typeof tc.function?.arguments === 'string' && tc.function.arguments ? tc.function.arguments : '{}',
+        },
+      });
+    }
+  }
+  return { content, toolCalls, finishReason: typeof choice?.finish_reason === 'string' ? choice.finish_reason : null };
+}
+
+/** Parse GET /models payloads ({data:[{id}]}) into sorted unique ids. */
+export function parseModelsPayload(json: unknown): string[] {
+  const data = (json as { data?: Array<{ id?: unknown }> })?.data;
+  if (!Array.isArray(data)) return [];
+  const ids = data.map((m) => (typeof m?.id === 'string' ? m.id : '')).filter(Boolean);
+  return [...new Set(ids)].sort((a, b) => a.localeCompare(b));
+}
+
 /** Extract a delta text chunk from one SSE `data:` payload. Exported for tests. */
 export function parseSseDelta(payload: string): string | null {
   const trimmed = payload.trim();
@@ -134,19 +203,7 @@ export async function* streamChat(req: ChatRequest): AsyncGenerator<string> {
     headers['X-Title'] = 'ATLAS AI';
   }
 
-  const wireMessages = [
-    ...(req.systemPrompt ? [{ role: 'system', content: req.systemPrompt }] : []),
-    ...req.messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({
-        role: m.role,
-        content:
-          m.content +
-          (m.attachments?.length
-            ? `\n\n[Attachments: ${m.attachments.map((a) => a.name).join(', ')}]${m.attachments.some((a) => a.textExcerpt) ? '\n' + m.attachments.map((a) => a.textExcerpt ?? '').join('\n---\n') : ''}`
-            : ''),
-      })),
-  ];
+  const wireMessages = toWireMessages(req.messages, req.systemPrompt);
 
   let res: Response;
   try {
@@ -219,24 +276,122 @@ function resErrorHint(e: unknown, provider: ProviderProfile): string | null {
   return `Could not reach ${provider.name}. Check connection/API key. (${msg})`;
 }
 
-/** Best-effort GET /models probe. Reports honest status; never guesses. */
-export async function testProvider(
+export interface ProviderTestResult {
+  status: 'online' | 'offline' | 'error';
+  message: string;
+  models: string[];
+}
+
+/** Best-effort GET /models probe with honest detail. Never guesses. */
+export async function testProviderDetailed(
   provider: ProviderProfile,
   apiKey?: string,
   timeoutMs = 10_000,
-): Promise<'online' | 'offline' | 'error'> {
+): Promise<ProviderTestResult> {
   const verdict = validateOutboundUrl(modelsUrl(provider.baseUrl), {
     allowPrivate: provider.kind === 'local-engine',
   });
-  if (!verdict.ok) return 'error';
+  if (!verdict.ok) return { status: 'error', message: `Blocked endpoint: ${verdict.reason}`, models: [] };
   try {
     const res = await fetch(verdict.url!, {
       method: 'GET',
       headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok ? 'online' : 'error';
-  } catch {
-    return 'offline';
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      return { status: 'error', message: `HTTP ${res.status}. ${body.slice(0, 200)}`.trim(), models: [] };
+    }
+    const json = await res.json().catch(() => null);
+    const models = parseModelsPayload(json);
+    return {
+      status: 'online',
+      message: models.length ? `Online — ${models.length} model(s) listed.` : 'Online — endpoint reachable, but no models were listed.',
+      models,
+    };
+  } catch (e) {
+    return { status: 'offline', message: resErrorHint(e, provider) ?? 'Network error reaching provider.', models: [] };
   }
+}
+
+export async function testProvider(
+  provider: ProviderProfile,
+  apiKey?: string,
+  timeoutMs = 10_000,
+): Promise<'online' | 'offline' | 'error'> {
+  return (await testProviderDetailed(provider, apiKey, timeoutMs)).status;
+}
+
+/** Fetch the provider's model list. Throws a human-readable error on failure. */
+export async function fetchProviderModels(
+  provider: ProviderProfile,
+  apiKey?: string,
+  timeoutMs = 10_000,
+): Promise<string[]> {
+  const r = await testProviderDetailed(provider, apiKey, timeoutMs);
+  if (r.status !== 'online') throw new Error(r.message);
+  return r.models;
+}
+
+export interface ChatOnceRequest {
+  provider: ProviderProfile;
+  apiKey?: string;
+  messages: WireMessage[];
+  tools?: OpenAiToolDefinition[];
+  temperature?: number;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+/**
+ * One non-streaming chat completion, optionally offering function tools.
+ * Returns the model's text and any tool calls it requested. Used by the
+ * MCP-in-chat loop; the caller executes tools (with confirmation) itself.
+ */
+export async function chatCompletionOnce(req: ChatOnceRequest): Promise<ChatCompletionResult> {
+  const { provider } = req;
+  const verdict = validateOutboundUrl(chatCompletionsUrl(provider.baseUrl), {
+    allowPrivate: provider.kind === 'local-engine',
+  });
+  if (!verdict.ok) throw new Error(`Blocked endpoint: ${verdict.reason}`);
+
+  const timeout = new AbortController();
+  const ms = req.timeoutMs ?? 120_000;
+  const timer = setTimeout(() => timeout.abort(new Error('Request timed out')), ms);
+  const signal = req.signal ? AbortSignal.any([req.signal, timeout.signal]) : timeout.signal;
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (req.apiKey) headers.Authorization = `Bearer ${req.apiKey}`;
+  if (provider.baseUrl.includes('openrouter.ai')) {
+    headers['HTTP-Referer'] = location.origin;
+    headers['X-Title'] = 'ATLAS AI';
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(verdict.url!, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify({
+        model: provider.modelId,
+        messages: req.messages,
+        temperature: req.temperature ?? 0.7,
+        stream: false,
+        ...(req.tools?.length ? { tools: req.tools, tool_choice: 'auto' } : {}),
+      }),
+    });
+  } catch (e) {
+    clearTimeout(timer);
+    if (req.signal?.aborted) throw e;
+    throw new Error(resErrorHint(e, provider) ?? 'Network error reaching provider.');
+  }
+  clearTimeout(timer);
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Provider returned HTTP ${res.status}. ${body.slice(0, 240)}`);
+  }
+  const json = await res.json().catch(() => null);
+  if (!json) throw new Error('Provider returned a non-JSON response.');
+  return parseChatCompletionResponse(json);
 }
