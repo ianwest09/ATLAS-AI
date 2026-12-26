@@ -746,6 +746,7 @@ function ModelsView(props: {
   const [modelId, setModelId] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [modelQueries, setModelQueries] = useState<Record<string, string>>({});
   const [formModels, setFormModels] = useState<string[]>([]);
   const [formMsg, setFormMsg] = useState('');
   const preset = PROVIDER_PRESETS.find((p) => p.id === presetId) ?? PROVIDER_PRESETS[0];
@@ -792,16 +793,30 @@ function ModelsView(props: {
                 </div>
               </div>
             )}
-            {props.modelLists[p.id]?.length ? (
-              <div className="mt-2">
-                <label className={labelCls}>Model ({props.modelLists[p.id].length} listed — switching keeps your history)</label>
-                <select className={inputCls} value={p.modelId}
-                  onChange={(e) => void props.onSave({ ...p, modelId: e.target.value })}>
-                  {!props.modelLists[p.id].includes(p.modelId) && <option value={p.modelId}>{p.modelId} (configured)</option>}
-                  {props.modelLists[p.id].map((m) => <option key={m} value={m}>{m}</option>)}
-                </select>
-              </div>
-            ) : null}
+            {props.modelLists[p.id]?.length ? (() => {
+              const all = props.modelLists[p.id];
+              const q = (modelQueries[p.id] ?? '').trim().toLowerCase();
+              const filtered = q ? all.filter((m) => m.toLowerCase().includes(q)) : all;
+              return (
+                <div className="mt-2">
+                  <label className={labelCls}>
+                    Model ({all.length} listed{q ? `, ${filtered.length} match` : ''} — switching keeps your history)
+                  </label>
+                  {all.length > 20 && (
+                    <input className={`${inputCls} mb-2`} autoComplete="off" placeholder="Filter models… e.g. free, llama, deepseek"
+                      value={modelQueries[p.id] ?? ''}
+                      onChange={(e) => setModelQueries((prev) => ({ ...prev, [p.id]: e.target.value }))} />
+                  )}
+                  <select className={inputCls} value={p.modelId}
+                    onChange={(e) => void props.onSave({ ...p, modelId: e.target.value })}>
+                    {!filtered.includes(p.modelId) && <option value={p.modelId}>{p.modelId} (configured)</option>}
+                    {filtered.slice(0, 150).map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                  {filtered.length > 150 && <p className="mt-1 text-xs text-atlas-dim">Showing first 150 — refine the filter to narrow down.</p>}
+                  {q && filtered.length === 0 && <p className="mt-1 text-xs text-atlas-warn">No listed model matches “{modelQueries[p.id]}”.</p>}
+                </div>
+              );
+            })() : null}
             <div className="mt-2.5 flex flex-wrap gap-2">
               <button className={ghostCls} onClick={() => props.onTest(p)}>Test connection</button>
               <button className={ghostCls} onClick={() => props.onDefault(modelRefOf(p))}>
