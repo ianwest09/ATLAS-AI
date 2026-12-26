@@ -28,9 +28,8 @@ jobs:
         run: npm run build
         env:
           VITE_BASE: /ATLAS-AI/
-      - uses: actions/configure-pages@v5
-        with:
-          enablement: true
+      # Pages must be enabled once in Settings > Pages (Source: GitHub Actions).
+      # configure-pages API is not available to this repo's token, so it is omitted.
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
